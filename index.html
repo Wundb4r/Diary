@@ -61,8 +61,16 @@ textarea{min-height:140px;resize:vertical}
 .cal button.out{color:#8591A3}.cal button.today{border-color:#D9660B}.cal button.sel{background:var(--navy);color:#fff}
 .dot{width:6px;height:6px;border-radius:99px}
 .clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+button.star{border:0;background:transparent;width:44px;padding:0;display:inline-flex;align-items:center;justify-content:center}
+button.star path{fill:none;stroke:#6B778A;stroke-width:1.8;stroke-linejoin:round}
+button.star.on path{fill:#F2B705;stroke:#9A7000}
+.gold{color:#A87900}
+.quick{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.quick button{padding:0 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.banner{display:flex;align-items:center;justify-content:space-between;gap:10px;background:#FDEBD8;border:1px solid #EBC299;border-radius:10px;padding:6px 8px 6px 12px;color:#6E3205}
 .overlay{position:fixed;inset:0;background:rgba(10,20,35,.88);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:20px;z-index:10}
 .overlay img{max-width:100%;max-height:80%}
+.toast button{margin-left:10px;min-height:36px;background:#fff;border-color:#fff}
 .toast{position:fixed;left:16px;right:16px;bottom:130px;background:var(--text);color:#fff;padding:12px 14px;border-radius:10px;text-align:center;z-index:20}
 </style>
 </head>
@@ -72,7 +80,7 @@ textarea{min-height:140px;resize:vertical}
 
 <script>
 'use strict';
-const VERSION = '1.1';
+const VERSION = '1.2';
 
 /* ===== 2. DATES ===== */
 const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
@@ -128,12 +136,31 @@ function h(tag, props, ...kids){
   kids.flat().forEach(c => { if (c || c === 0) el.append(c); });
   return el;
 }
-function toast(msg){
+function toast(msg, actionLabel, action){
   document.querySelectorAll('.toast').forEach(t => t.remove());
-  const t = h('div',{class:'toast',role:'status'}, msg);
+  const t = h('div',{class:'toast',role:'status'}, msg,
+    action ? h('button',{onclick:() => { t.remove(); action(); }}, actionLabel) : null);
   document.body.append(t);
-  setTimeout(() => t.remove(), 3500);
+  setTimeout(() => t.remove(), action ? 6000 : 3500);
 }
+// The highlight star: gray outline when off, gold when on
+function starButton(isOn, toggle){
+  const btn = h('button',{class:'star' + (isOn ? ' on' : ''), 'aria-label':'Highlight', 'aria-pressed':String(isOn)});
+  btn.innerHTML = '<svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 16.8l-5.4 2.9 1.1-6.1-4.5-4.2 6.1-.8z"/></svg>';
+  btn.addEventListener('click', async () => {
+    const on = await toggle();
+    btn.classList.toggle('on', on); btn.setAttribute('aria-pressed', String(on));
+  });
+  return btn;
+}
+async function toggleStar(entry){
+  entry.star = !entry.star;
+  try { await write('entries', [entry]); }
+  catch (err) { entry.star = !entry.star; toast('Could not save that.'); }
+  return !!entry.star;
+}
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2,6);
+const nowTime = () => { const n = new Date(); return pad(n.getHours()) + ':' + pad(n.getMinutes()); };
 function showPhoto(src){
   const o = h('div',{class:'overlay', onclick:() => o.remove()}, h('img',{src,alt:'Diary photo'}), h('button',{},'Close'));
   document.body.append(o);
@@ -171,9 +198,12 @@ function dayScreen(app){
 
   const list = entriesOn(day);
   app.append(h('main',{},
+    isToday ? backupBanner() : null,
     calendarCard(day),
+    quickCard(day),
     list.length ? list.map(e => h('article',{class:'card', style:'display:flex;flex-direction:column;gap:8px'},
-        h('div',{class:'between'}, h('strong',{class:'muted'}, clock(toMins(e.time))), h('button',{class:'link', onclick:() => openEditor(e)},'Edit')),
+        h('div',{class:'between'}, h('strong',{class:'muted'}, clock(toMins(e.time))),
+          h('div',{style:'display:flex;align-items:center;gap:4px'}, starButton(!!e.star, () => toggleStar(e)), h('button',{class:'link', onclick:() => openEditor(e)},'Edit'))),
         e.text ? h('div',{style:'white-space:pre-wrap'}, e.text) : null,
         e.photos.length ? h('div',{class:'thumbs'}, e.photos.map(src => h('img',{src, alt:'Diary photo', onclick:() => showPhoto(src)}))) : null,
         chipsFor(e)))
@@ -185,12 +215,45 @@ function dayScreen(app){
     h('button',{onclick:() => openEditor(null,'place')},'Log place')));
 }
 
+function backupAge(){   // days since the last backup, or null if none recorded
+  let d = null;
+  try { d = localStorage.getItem('lastBackup'); } catch (err) {}
+  return d ? Math.round((toDate(today()) - toDate(d)) / 86400000) : null;
+}
+function backupBanner(){
+  const age = backupAge();
+  if (!entries.length || (age !== null && age < 7)) return null;
+  return h('div',{class:'banner'},
+    h('span',{}, age === null ? 'No backup recorded yet.' : 'Last backup was ' + age + ' days ago.'),
+    h('button',{onclick:backup},'Back up now'));
+}
+// One tap = one entry
+function quickCard(day){
+  const usual = ['Walk','Errands','Travel','Hobby'], count = {};
+  entries.forEach(e => e.tags.forEach(t => { if (!usual.includes(t)) count[t] = (count[t] || 0) + 1; }));
+  const mine = Object.keys(count).sort((a,b) => count[b] - count[a]).slice(0,4);
+  return h('section',{class:'card', style:'display:flex;flex-direction:column;gap:6px'},
+    h('h2',{},'Quick log'),
+    h('div',{class:'quick'}, [...usual, ...mine].map(tag => h('button',{class:'pick', onclick:() => quickLog(day, tag)}, '+ ' + tag))));
+}
+let quickBusy = false;
+async function quickLog(day, tag){
+  if (quickBusy) return;      // ignore an accidental double tap
+  quickBusy = true;
+  const entry = { id:newId(), date:day, time:nowTime(), text:'', photos:[], place:'', loc:null, people:[], tags:[tag], star:false };
+  try {
+    await write('entries', [entry]); await reload(); render();
+    toast(tag + ' logged.', 'Undo', async () => { await write('entries', [], [entry.id]); await reload(); render(); });
+  } catch (err) { toast('Could not save that.'); }
+  setTimeout(() => quickBusy = false, 600);
+}
 function calendarCard(day){
   const shown = eventsOn(day), removed = removedOn(day);
   return h('section',{class:'card'},
     h('div',{class:'between'}, h('h2',{},'On the calendar'), h('button',{class:'link', onclick:pasteEvents},'Paste events')),
     shown.map(x => h('button',{class:'event', onclick:() => editEvent(x)},
-      h('span',{class:'t'}, clock(x.mins)), h('span',{class:'name'}, nameOf(x)), h('span',{class:'muted','aria-hidden':'true'}, '›'))),
+      h('span',{class:'t'}, clock(x.mins)), h('span',{class:'name'}, nameOf(x)),
+      h('span',{class:'muted'}, entries.some(e => e.eventId === x.id) ? '✓ ›' : '›'))),
     (shown.length || removed.length) ? null : h('div',{class:'muted'},'Nothing yet. Run your shortcut, then tap Paste events.'),
     removed.length ? h('button',{class:'link', onclick:() => { state.showRemoved = !state.showRemoved; render(); }},
       state.showRemoved ? 'Hide removed' : 'Show removed (' + removed.length + ')') : null,
@@ -206,8 +269,15 @@ function editEvent(ev){   // changes the diary only, never your Apple calendar
   const close = changes => { o.remove(); if (changes) saveEvent(ev, changes); };
   const o = h('div',{class:'overlay'}, h('div',{class:'card', style:'width:100%;max-width:420px;display:flex;flex-direction:column;gap:10px'},
     h('h2',{}, 'Calendar item · ' + clock(ev.mins)), name,
+    h('button',{class:'primary', onclick:() => {
+      const linked = entries.find(e => e.eventId === ev.id);
+      o.remove();
+      if (linked) return openEditor(linked);
+      openEditor(null, null, { date:ev.date, eventId:ev.id, text:name.value.trim() || nameOf(ev),
+        time: ev.mins < 0 ? '12:00' : pad(Math.floor(ev.mins/60)) + ':' + pad(ev.mins % 60) });
+    }}, entries.some(e => e.eventId === ev.id) ? 'Open its diary entry' : 'Make a diary entry'),
     h('div',{class:'two'}, h('button',{onclick:() => close()},'Cancel'),
-      h('button',{class:'primary', onclick:() => { const v = name.value.trim(); close({label: v && v !== ev.title ? v : ''}); }},'Save')),
+      h('button',{onclick:() => { const v = name.value.trim(); close({label: v && v !== ev.title ? v : ''}); }},'Save')),
     h('button',{onclick:() => close({hidden:true})},'Remove from diary'),
     h('div',{class:'muted', style:'font-size:12px'},'Your Apple calendar is not changed.')));
   document.body.append(o);
@@ -290,14 +360,11 @@ function shrink(file){   // makes photos smaller so they don't fill up the phone
     img.src = url;
   });
 }
-function openEditor(entry, start){
-  const now = new Date();
-  const draft = entry ? structuredClone(entry) : {
-    id: Date.now().toString(36) + Math.random().toString(36).slice(2,6),
-    date: state.view === 'day' ? state.day : today(),
-    time: pad(now.getHours()) + ':' + pad(now.getMinutes()),
-    text:'', photos:[], place:'', loc:null, people:[], tags:[]
-  };
+function openEditor(entry, start, prefill){
+  const draft = entry ? structuredClone(entry) : Object.assign({
+    id:newId(), date: state.view === 'day' ? state.day : today(), time:nowTime(),
+    text:'', photos:[], place:'', loc:null, people:[], tags:[], star:false
+  }, prefill);
   const before = JSON.stringify(draft);
   const photoBox = h('div',{class:'thumbs'}), locNote = h('div',{class:'muted'}), peopleBox = h('div',{class:'chips'}), tagBox = h('div',{class:'chips'});
   const place = h('input',{value:draft.place, placeholder:'Name this place', oninput:e => draft.place = e.target.value});
@@ -368,6 +435,7 @@ function openEditor(entry, start){
         h('label',{},'Day', h('input',{type:'date', value:draft.date, onchange:e => draft.date = e.target.value || draft.date})),
         h('label',{},'Time', h('input',{type:'time', value:draft.time, onchange:e => draft.time = e.target.value || draft.time}))),
       h('label',{},'What happened?', h('textarea',{value:draft.text, placeholder:'Type, or tap the mic on your keyboard and talk', oninput:e => draft.text = e.target.value})),
+      h('div',{class:'between'}, h('h2',{},'Highlight'), starButton(!!draft.star, async () => draft.star = !draft.star)),
       h('div',{class:'two'}, h('button',{onclick:() => fileInput.click()},'Add photos'), h('button',{onclick:logPlace},'Log my location')),
       photoBox, locNote, fileInput,
       h('label',{},'Place', place),
@@ -387,12 +455,46 @@ function openEditor(entry, start){
 }
 
 /* ===== 8. WEEK HIGHLIGHTS ===== */
-function summary(day){
-  const texts = entriesOn(day).map(e => (e.text || e.place || e.tags.join(', ') || 'Photo').split('\n')[0]);
-  return (texts.length ? texts : eventsOn(day).map(nameOf)).join('; ');
+const oneLine = e => (e.text || e.place || e.tags.join(', ') || 'Photo').split('\n')[0];
+function summary(day, skipStarred){
+  const all = entriesOn(day);
+  if (all.length) return all.filter(e => !(skipStarred && e.star)).map(oneLine).join('; ');
+  return eventsOn(day).map(nameOf).join('; ');
 }
 const usedDays = () => [...new Set([...entries, ...events.filter(e => !e.hidden)].map(x => x.date))].sort().reverse();
 
+// Plain text copy of some days, for Notes, email or printing
+function textFor(days, title){
+  const linked = new Set(entries.map(e => e.eventId).filter(Boolean));
+  const out = [title];
+  [...days].sort().forEach(day => {
+    const items = eventsOn(day).filter(x => !linked.has(x.id))
+      .map(x => ({ at:x.mins, line:'- ' + clock(x.mins) + '  ' + nameOf(x) + ' (calendar)' }));
+    entriesOn(day).forEach(e => {
+      const extra = [e.place, e.people.join(', '), e.tags.join(', '), e.photos.length ? 'photos: ' + e.photos.length : ''].filter(Boolean).join('; ');
+      items.push({ at:toMins(e.time), line:(e.star ? '★ ' : '- ') + clock(toMins(e.time)) + '  ' + (e.text ? e.text + (extra ? ' [' + extra + ']' : '') : extra) });
+    });
+    if (items.length) out.push('', shortDate(day), ...items.sort((a,b) => a.at - b.at).map(i => i.line));
+  });
+  return out.join('\n');
+}
+async function shareText(days, title){
+  if (!days.length) return toast('Nothing to share yet.');
+  const text = textFor(days, title);
+  if (navigator.share){
+    try { await navigator.share({ title, text }); return; }
+    catch (err) { if (err.name === 'AbortError') return; }
+  }
+  try { await navigator.clipboard.writeText(text); toast('Copied. Paste it into Notes or an email.'); }
+  catch (err) { toast('Could not share.'); }
+}
+
+function weekRow(day, text, starred){
+  return h('button',{class:'row', onclick:() => go('day',{day})},
+    h('div',{style:'display:flex;gap:10px'},
+      h('strong',{style:'width:66px;flex-shrink:0'}, h('span',{class:'gold'}, starred ? '★ ' : ''), shortDate(day).slice(0,3) + ' ' + toDate(day).getDate()),
+      h('span',{class:'clamp'}, text)));
+}
 function weekScreen(app){
   const weeks = new Map();
   usedDays().forEach(day => {
@@ -409,9 +511,11 @@ function weekScreen(app){
     const trips = inWeek.filter(e => e.tags.includes('Travel')).length;
     const people = [...new Set(inWeek.flatMap(e => e.people))];
     return h('section',{class:'card'},
-      h('h2',{style:'color:var(--orange)'}, (start === thisWeek ? 'This week · ' : '') + label(start)),
-      days.map(day => h('button',{class:'row', onclick:() => go('day',{day})},
-        h('div',{style:'display:flex;gap:10px'}, h('strong',{style:'width:52px;flex-shrink:0'}, shortDate(day).slice(0,3) + ' ' + toDate(day).getDate()), h('span',{class:'clamp'}, summary(day))))),
+      h('div',{class:'between'}, h('h2',{style:'color:var(--orange)'}, (start === thisWeek ? 'This week · ' : '') + label(start)),
+        h('button',{class:'link', onclick:() => shareText(days, 'Diary: ' + label(start))},'Share')),
+      // starred entries first, then the rest of the week
+      inWeek.filter(e => e.star).map(e => weekRow(e.date, oneLine(e), true)),
+      days.map(day => { const text = summary(day, true); return text ? weekRow(day, text) : null; }),
       (trips || people.length) ? h('div',{class:'chips'}, trips ? h('span',{class:'chip travel'}, 'Travel: ' + trips) : null, people.length ? h('span',{class:'chip person'}, people.join(', ')) : null) : null);
   }) : h('div',{class:'muted', style:'text-align:center'},'Your weeks will show up here once you add entries.')));
 }
@@ -436,7 +540,8 @@ function monthScreen(app){
     cells.push(h('button',{
       class: [day.slice(0,7) !== cur ? 'out' : '', day === today() ? 'today' : '', day === state.picked ? 'sel' : ''].join(' '),
       'aria-label': shortDate(day), onclick:() => go('month',{month:cur, picked:day})
-    }, h('span',{}, toDate(day).getDate()), h('span',{class:'dot', style:'background:' + color})));
+    }, h('span',{}, toDate(day).getDate()),
+      list.some(e => e.star) ? h('span',{style:'color:#E0A800;font-size:12px;line-height:6px'}, '★') : h('span',{class:'dot', style:'background:' + color})));
   }
   const key = (c,t) => h('span',{style:'display:flex;align-items:center;gap:5px'}, h('span',{class:'dot', style:'background:' + c}), t);
 
@@ -444,25 +549,31 @@ function monthScreen(app){
     h('section',{class:'card', style:'padding:8px 6px'},
       h('div',{class:'cal muted'}, DAYS.map(d => h('strong',{style:'font-size:12px'}, d.slice(0,3)))),
       h('div',{class:'cal'}, cells)),
-    h('div',{class:'muted', style:'display:flex;gap:14px;justify-content:center;font-size:12px'}, key('#1F6FB5','Entry'), key('#D9660B','Travel'), key('#9AA6B8','Calendar only')),
+    h('div',{class:'muted', style:'display:flex;gap:14px;justify-content:center;font-size:12px'}, key('#1F6FB5','Entry'), key('#D9660B','Travel'), key('#9AA6B8','Calendar only'), h('span',{}, h('span',{class:'gold'},'★ '), 'Highlight')),
     h('section',{class:'card'},
       h('h2',{style:'color:var(--orange)'}, shortDate(state.picked)),
       h('div',{class:'clamp'}, summary(state.picked) || 'No entries yet. Open the day to add one.'),
       h('button',{class:'link', onclick:() => go('day',{day:state.picked})},'Open this day ›')),
+    h('button',{onclick:() => shareText(usedDays().filter(d => d.slice(0,7) === cur), 'Diary: ' + MONTHS[m-1] + ' ' + y)},'Share this month'),
     h('div',{class:'two'}, h('button',{onclick:backup},'Back up my diary'), h('button',{onclick:() => document.getElementById('restoreInput').click()},'Restore backup')),
-    h('div',{class:'muted', style:'text-align:center;font-size:12px'}, 'Version ' + VERSION)));
+    h('div',{class:'muted', style:'text-align:center;font-size:12px'}, 'Last backup: ' + (backupAge() === null ? 'none recorded' : backupAge() === 0 ? 'today' : backupAge() + (backupAge() === 1 ? ' day ago' : ' days ago')) + ' · Version ' + VERSION)));
 }
 
 /* ===== 10. BACKUP AND RESTORE ===== */
+function backedUp(){
+  try { localStorage.setItem('lastBackup', today()); } catch (err) {}
+  render();
+}
 async function backup(){
   const name = 'diary-backup-' + today() + '.json';
   const file = new File([JSON.stringify({app:'diary', entries, events})], name, {type:'application/json'});
   if (navigator.canShare && navigator.canShare({files:[file]})){
-    try { await navigator.share({files:[file]}); return; }
+    try { await navigator.share({files:[file]}); return backedUp(); }
     catch (err) { if (err.name === 'AbortError') return; }
   }
   const a = h('a',{href:URL.createObjectURL(file), download:name});
   document.body.append(a); a.click(); a.remove();
+  backedUp();
 }
 document.getElementById('restoreInput').addEventListener('change', async e => {
   const file = e.target.files[0];
@@ -483,19 +594,19 @@ function searchScreen(app){
   const results = h('main',{}), filters = h('div',{class:'chips'});
   function draw(){
     filters.textContent = '';
-    ['All','People','Places','Travel','Activities'].forEach(name => filters.append(h('button',{class:'pick' + (state.filter === name ? ' on' : ''), onclick:() => { state.filter = name; draw(); }}, name)));
+    ['All','Highlights','People','Places','Travel','Activities'].forEach(name => filters.append(h('button',{class:'pick' + (state.filter === name ? ' on' : ''), onclick:() => { state.filter = name; draw(); }}, name === 'Highlights' ? '★ Highlights' : name)));
     const q = state.query.trim().toLowerCase(), f = state.filter;
     const match = s => !q || s.toLowerCase().includes(q);
     const found = entries.filter(e =>
-        (f === 'All' || (f === 'People' && e.people.length) || (f === 'Places' && (e.place || e.loc)) || (f === 'Travel' && e.tags.includes('Travel')) || (f === 'Activities' && e.tags.some(t => t !== 'Travel'))) &&
+        (f === 'All' || (f === 'Highlights' && e.star) || (f === 'People' && e.people.length) || (f === 'Places' && (e.place || e.loc)) || (f === 'Travel' && e.tags.includes('Travel')) || (f === 'Activities' && e.tags.some(t => t !== 'Travel'))) &&
         match([shortDate(e.date), e.text, e.place, ...e.people, ...e.tags].join(' ')))
-      .map(e => ({date:e.date, text:e.text || e.place || 'Photo', meta:[e.place, ...e.people, ...e.tags].filter(Boolean).join(' · ')}));
+      .map(e => ({date:e.date, star:e.star, text:oneLine(e), meta:[e.place, ...e.people, ...e.tags].filter(Boolean).join(' · ')}));
     if (q && f === 'All') events.filter(e => !e.hidden && match(shortDate(e.date) + ' ' + nameOf(e))).forEach(e => found.push({date:e.date, text:nameOf(e), meta:'Calendar · ' + clock(e.mins)}));
     found.sort((a,b) => b.date.localeCompare(a.date));
     results.textContent = '';
     results.append(h('span',{class:'muted'}, found.length === 1 ? '1 result' : found.length + ' results'));
     found.slice(0,200).forEach(r => results.append(h('button',{class:'card', style:'text-align:left;font-weight:400;color:var(--text);padding:9px 12px', onclick:() => go('day',{day:r.date})},
-      h('div',{style:'color:var(--orange);font-weight:600;font-size:13px'}, shortDate(r.date) + (r.date.slice(0,4) !== today().slice(0,4) ? ', ' + r.date.slice(0,4) : '')),
+      h('div',{style:'color:var(--orange);font-weight:600;font-size:13px'}, h('span',{class:'gold'}, r.star ? '★ ' : ''), shortDate(r.date) + (r.date.slice(0,4) !== today().slice(0,4) ? ', ' + r.date.slice(0,4) : '')),
       h('div',{class:'clamp'}, r.text),
       h('div',{class:'muted', style:'font-size:12px'}, r.meta))));
   }
